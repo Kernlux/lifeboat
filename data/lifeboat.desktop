@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lifeboat
+GenericName=Backup and restore
+Comment=Back up, restore and clone your whole Omarchy setup to Google Drive
+Exec=lifeboat
+Icon=lifeboat
+Terminal=false
+Categories=Utility;System;Archiving;
+Keywords=backup;restore;clone;google drive;omarchy;hermes;
+StartupWMClass=com.omarchystore.Lifeboat

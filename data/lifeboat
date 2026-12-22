@@ -1,0 +1,4 @@
+#!/bin/bash
+# Lifeboat for Omarchy launcher
+export PYTHONPATH="/usr/share/lifeboat${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/python3 -m lifeboat "$@"
