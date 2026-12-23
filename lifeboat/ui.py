@@ -98,6 +98,9 @@ ICON_FOR = {"hermes": "face-smile-symbolic", "desktop": "video-display-symbolic"
             "ssh": "dialog-password-symbolic", "packages": "package-x-generic-symbolic"}
 
 
+KINDS = ["off", "daily", "weekly"]
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=core.APP_NAME, default_width=820, default_height=720)
@@ -220,44 +223,58 @@ class Window(Adw.ApplicationWindow):
         sc = Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=860), vexpand=True)
         return sc
 
-    def ask_passphrase(self, title, confirm, cb):
-        """Dialog: passphrase (+ repeat when confirm). cb(passphrase, remember)."""
+    def ask_passphrase(self, title, confirm, cb, remember=None, ok_label="Continue", cancel=None):
+        """Dialog: passphrase (+ repeat when confirm). cb(passphrase, remember).
+        It can't be accepted until the passphrase is usable, and says what is missing.
+        remember=True: always remembered, so the choice isn't offered."""
         saved = core.saved_passphrase()
         if saved and not confirm:
             cb(saved, True)
             return
         d = Adw.AlertDialog(heading=title,
-                            body=("Your backup is locked with this passphrase. Nobody — not Google, not us — can open it "
-                                  "without it. If you forget it, the backup can't be recovered." if confirm else
+                            body=("Make up a passphrase, at least 8 characters. It locks your backup: nobody — not Google, not us — "
+                                  "can open it without it. Write it down. If you lose it, the backup can't be opened." if confirm else
                                   "Enter the passphrase this backup was made with."))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        e1 = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Passphrase")
+        e1 = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Passphrase", activates_default=True)
         box.append(e1)
         e2 = None
         if confirm:
-            e2 = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Repeat passphrase")
+            e2 = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Type it again", activates_default=True)
             box.append(e2)
+        hint = Gtk.Label(xalign=0, wrap=True)
+        box.append(hint)
         chk = Gtk.CheckButton(label="Remember on this computer (needed for automatic backups)",
-                              active=self.cfg.get("remember_pass", False))
+                              active=remember or self.cfg.get("remember_pass", False), visible=remember is None)
         box.append(chk)
         d.set_extra_child(box)
         d.add_response("cancel", "Cancel")
-        d.add_response("ok", "Continue")
+        d.add_response("ok", ok_label)
         d.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
         d.set_default_response("ok")
 
-        def on(dlg, resp):
-            if resp != "ok":
-                return
-            p = e1.get_text()
-            if len(p) < 8:
-                self.say("Use at least 8 characters")
-                return
-            if e2 is not None and e2.get_text() != p:
-                self.say("The two passphrases don't match")
-                return
-            cb(p, chk.get_active())
+        def check(*_):
+            n = len(e1.get_text())
+            if n < 8:
+                msg = f"{8 - n} more character{'s' if n != 7 else ''} needed"
+            elif e2 is not None and e2.get_text() != e1.get_text():
+                msg = "Now type it again below" if not e2.get_text() else "The two don't match yet"
+            else:
+                msg = ""
+            hint.set_text(msg or "✓  Ready")
+            d.set_response_enabled("ok", not msg)
+        for en in (e1, e2):
+            if en is not None:
+                en.connect("changed", check)
+        check()
+
+        def on(_dlg, resp):
+            if resp == "ok":
+                cb(e1.get_text(), chk.get_active())
+            elif cancel:
+                cancel()
         d.connect("response", on)
+        self._pass_fields = (e1, e2)
         d.present(self)
 
     def confirm(self, heading, body, ok_label, cb, destructive=True):
@@ -389,7 +406,27 @@ class Window(Adw.ApplicationWindow):
         self.local_row.add_suffix(self.local_switch)
         dest.add(self.local_row)
 
-        return self.page(hero, grp, dest)
+        return self.page(hero, grp, dest, self._schedule_group())
+
+    def _schedule_group(self):
+        g = Adw.PreferencesGroup(title="When it runs")
+        self.sched = Adw.ComboRow(title="Back up automatically", subtitle=self._sched_text(),
+                                  model=Gtk.StringList.new(["Off", "Every day", "Every week"]))
+        self.sched.add_prefix(self.tile("clock", "alarm-symbolic"))
+        self.sched.set_selected(KINDS.index(self.cfg["schedule"]) if self.cfg["schedule"] in KINDS else 0)
+        self.sched.connect("notify::selected", self._on_sched)
+        g.add(self.sched)
+        keep = Adw.SpinRow(title="Backups to keep", subtitle="Each one is a complete copy. The oldest is deleted when there are more.",
+                           adjustment=Gtk.Adjustment(lower=1, upper=50, step_increment=1, value=self.cfg["keep"]))
+        keep.add_prefix(self.tile("packages", "view-list-symbolic"))
+        keep.connect("notify::value", lambda w, _: self._set("keep", int(w.get_value())))
+        g.add(keep)
+        return g
+
+    def _sched_text(self):
+        return {"daily": "Every night around midnight, or at the next start if the computer was off",
+                "weekly": "Every Monday around midnight, or at the next start if the computer was off",
+                }.get(self.cfg["schedule"], "Only when you press Back up now")
 
     def _extra_text(self):
         ex = self.cfg.get("extra", [])
@@ -750,18 +787,6 @@ class Window(Adw.ApplicationWindow):
 
     # ---------------------------------------------------------------- settings page
     def _page_settings(self):
-        g = Adw.PreferencesGroup(title="Automatic backups", description="Lifeboat runs in the background on a timer. Needs the passphrase remembered on this computer.")
-        self.sched = Adw.ComboRow(title="Back up", model=Gtk.StringList.new(["Never (manual only)", "Every day", "Every week"]))
-        self.sched.add_prefix(self.tile("clock", "alarm-symbolic"))
-        self.sched.set_selected({"off": 0, "daily": 1, "weekly": 2}.get(self.cfg["schedule"], 0))
-        self.sched.connect("notify::selected", self._on_sched)
-        g.add(self.sched)
-        keep = Adw.SpinRow(title="Keep the last", subtitle="Older backups are deleted automatically (per place)",
-                           adjustment=Gtk.Adjustment(lower=1, upper=50, step_increment=1, value=self.cfg["keep"]))
-        keep.add_prefix(self.tile("packages", "view-list-symbolic"))
-        keep.connect("notify::value", lambda w, _: self._set("keep", int(w.get_value())))
-        g.add(keep)
-
         acc = Adw.PreferencesGroup(title="Google account")
         self.acc_row = Adw.ActionRow(title="Not signed in")
         self.acc_row.add_prefix(self.tile("drive", "avatar-default-symbolic"))
@@ -777,7 +802,7 @@ class Window(Adw.ApplicationWindow):
         self.pass_row = Adw.ActionRow(title="Passphrase", subtitle=self._pass_text())
         self.pass_row.add_prefix(self.tile("ssh", "dialog-password-symbolic"))
         fb = Gtk.Button(label="Forget", valign=Gtk.Align.CENTER)
-        fb.connect("clicked", lambda *_: (core.forget_passphrase(), self._set("remember_pass", False), self.pass_row.set_subtitle(self._pass_text())))
+        fb.connect("clicked", lambda *_: self._forget_pass())
         self.pass_row.add_suffix(fb)
         sec.add(self.pass_row)
         r1 = Adw.ActionRow(title="How it's protected", subtitle=("Files are packed, compressed and encrypted on this computer with AES-256 "
@@ -796,19 +821,38 @@ class Window(Adw.ApplicationWindow):
         lr.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
         lr.connect("activated", lambda *_: self._show_terms())
         lg.add(lr)
-        return self.page(acc, g, sec, lg)
+        return self.page(acc, sec, lg)
+
+    def _forget_pass(self):
+        core.forget_passphrase()
+        self._set("remember_pass", False)
+        self.pass_row.set_subtitle(self._pass_text())
+        if self.cfg["schedule"] != "off":  # automatic backups can't run without it
+            self.sched.set_selected(0)
+            self.say("Automatic backups are off now")
 
     def _pass_text(self):
         return "Remembered on this computer (automatic backups can run)" if core.saved_passphrase() else "Asked every time"
 
     def _on_sched(self, row, _p):
-        kind = ["off", "daily", "weekly"][row.get_selected()]
-        if kind != "off" and not core.saved_passphrase():
-            self.say("First make a backup with “Remember passphrase” ticked")
-            row.set_selected(0)
+        kind = KINDS[row.get_selected()]
+        if kind == self.cfg["schedule"]:
             return
+        if kind != "off" and not core.saved_passphrase():
+            def ok(pw, _remember):
+                core.remember_passphrase(pw)
+                self._set("remember_pass", True)
+                self.pass_row.set_subtitle(self._pass_text())
+                self._apply_sched(kind)
+            self.ask_passphrase("Turn on automatic backups", confirm=True, cb=ok, remember=True, ok_label="Turn on",
+                                cancel=lambda: row.set_selected(KINDS.index(self.cfg["schedule"])))
+            return
+        self._apply_sched(kind)
+
+    def _apply_sched(self, kind):
         self._set("schedule", kind)
         core.set_schedule(kind)
+        self.sched.set_subtitle(self._sched_text())
         self._refresh_status()
 
 

@@ -576,7 +576,7 @@ def set_schedule(kind):
                 pass
         subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
         return
-    exe = shutil.which("lifeboat") or os.path.abspath(__file__).replace("core.py", "../lifeboat")
+    exe = shutil.which("lifeboat") or str(HOME / ".local/bin/lifeboat")
     svc.write_text(f"""[Unit]
 Description=Lifeboat for Omarchy — automatic backup
 
