@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+# Google OAuth client: shipped in the package, never in the repository
+lifeboat/google-client.json

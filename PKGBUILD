@@ -15,7 +15,7 @@ package() {
   cd "$srcdir/$pkgname-$pkgver"
   install -dm755 "$pkgdir/usr/share/lifeboat/lifeboat" "$pkgdir/usr/share/lifeboat/data"
   install -m644 lifeboat/*.py lifeboat/google-client.json "$pkgdir/usr/share/lifeboat/lifeboat/"
-  install -m644 data/icon.png data/hero.jpg "$pkgdir/usr/share/lifeboat/data/"
+  install -m644 data/icon.png data/hero-boat.jpg "$pkgdir/usr/share/lifeboat/data/"
   install -Dm755 data/lifeboat "$pkgdir/usr/bin/lifeboat"
   install -Dm644 data/lifeboat.desktop "$pkgdir/usr/share/applications/lifeboat.desktop"
   install -Dm644 data/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/lifeboat.png"

@@ -11,7 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
-from . import core, gdrive, legal  # noqa: E402
+from . import core, gdrive, hypr, legal  # noqa: E402
 
 DATA = Path(__file__).resolve().parent.parent / "data"
 if not DATA.exists():
@@ -19,9 +19,39 @@ if not DATA.exists():
 
 CSS = """
 window { font-family: "Inter", "Adwaita Sans", "Cantarell", sans-serif; }
-.hero { padding: 26px 30px 24px; border-radius: 22px; color: #fff;
-  background-image: url("file://HERO"); background-size: cover; background-position: center right;
-  box-shadow: 0 18px 40px rgba(5, 15, 40, .45), inset 0 0 0 1px rgba(255,255,255,.08); }
+/* Night-sea glass, fully solid: the glow behind the cards is painted, never the desktop. */
+window.lifeboat { color: #eef4ff; --accent-bg-color: #ff6a3d; --accent-color: #ff9a76;
+  background-color: #0b1a3a;
+  background-image:
+    radial-gradient(circle at 92% 4%, rgba(255,196,120,.20), rgba(255,196,120,0) 38%),
+    radial-gradient(circle at 4% 46%, rgba(64,132,255,.34), rgba(64,132,255,0) 52%),
+    radial-gradient(circle at 100% 74%, rgba(28,196,214,.34), rgba(28,196,214,0) 55%),
+    radial-gradient(circle at 20% 104%, rgba(70,150,255,.30), rgba(70,150,255,0) 42%),
+    linear-gradient(160deg, #12295a, #0a1734 60%, #0b1c3c); }
+window.lifeboat headerbar, window.lifeboat toolbarview > .top-bar, window.lifeboat toolbarview > .bottom-bar,
+window.lifeboat viewswitcherbar, window.lifeboat viewswitcherbar > actionbar > revealer > box { background: transparent; box-shadow: none; border: none; }
+window.lifeboat list.boxed-list { border-radius: 20px;
+  background-color: transparent;
+  background-image: linear-gradient(165deg, rgba(255,255,255,.15), rgba(255,255,255,.055) 45%, rgba(255,255,255,.08));
+  border: 1px solid rgba(255,255,255,.17);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.28), 0 16px 34px rgba(0,5,20,.34); }
+window.lifeboat list.boxed-list > row { background-color: transparent; border-bottom: 1px solid rgba(255,255,255,.08); }
+window.lifeboat list.boxed-list > row:last-child { border-bottom: none; }
+window.lifeboat list.boxed-list > row:hover { background-color: rgba(255,255,255,.06); }
+window.lifeboat row .subtitle, window.lifeboat preferencesgroup .description { color: #cfdcf5; opacity: 1; }
+window.lifeboat row button, window.lifeboat headerbar button.circular { background-color: rgba(255,255,255,.11); border: 1px solid rgba(255,255,255,.17); }
+window.lifeboat row button:hover, window.lifeboat headerbar button.circular:hover { background-color: rgba(255,255,255,.22); }
+window.lifeboat viewswitcherbar > actionbar > revealer > box { margin: 0 14px 12px; border-radius: 18px;
+  background-image: linear-gradient(165deg, rgba(255,255,255,.17), rgba(255,255,255,.07));
+  border: 1px solid rgba(255,255,255,.17); box-shadow: inset 0 1px 0 rgba(255,255,255,.28); }
+window.lifeboat viewswitcher button { color: #eef4ff; }
+window.lifeboat viewswitcher button:checked { background-color: rgba(120,170,255,.30); color: #fff; }
+window.lifeboat headerbar button.circular { min-width: 28px; min-height: 28px; padding: 0; -gtk-icon-size: 14px; }
+.hero { padding: 28px 30px; border-radius: 22px; color: #fff; background-color: #0b1730;
+  background-image: url("file://HERO"); background-size: auto 100%; background-position: right center; background-repeat: no-repeat;
+  border: 1px solid rgba(255,255,255,.20);
+  box-shadow: 0 18px 40px rgba(0, 5, 20, .45), inset 0 1px 0 rgba(255,255,255,.30); }
+.hero.narrow { background-image: none; }
 .hero-title { font-size: 30px; font-weight: 800; letter-spacing: -.5px; color: #fff; text-shadow: 0 2px 14px rgba(0,0,0,.5); }
 .hero-sub { color: rgba(255,255,255,.88); font-size: 14px; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
 .pill { padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: .3px; }
@@ -54,7 +84,7 @@ progressbar.hero-progress trough { background: rgba(255,255,255,.18); min-height
 progressbar.hero-progress progress { background: linear-gradient(90deg, #9ece6a, #2ac3de); min-height: 10px; border-radius: 999px; }
 progressbar.hero-progress text { color: #fff; font-weight: 600; }
 .legal { font-size: 13px; }
-""".replace("HERO", str(DATA / "hero.jpg"))
+""".replace("HERO", str(DATA / "hero-boat.jpg"))
 
 
 def ui(fn):
@@ -69,11 +99,21 @@ ICON_FOR = {"hermes": "face-smile-symbolic", "desktop": "video-display-symbolic"
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=core.APP_NAME, default_width=820, default_height=720)
+        self.add_css_class("lifeboat")
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)  # light text on dark glass
         self.cfg = core.load_config()
         self.busy = False
 
         tb = Adw.ToolbarView()
-        hdr = Adw.HeaderBar()
+        # Omarchy turns GTK's window buttons off, so Lifeboat brings its own.
+        hdr = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
+        for icon, tip, fn in (("window-close-symbolic", "Close", self.close),
+                              ("window-maximize-symbolic", "Maximize or restore", self._toggle_size),
+                              ("window-minimize-symbolic", "Minimize", self._minimize)):
+            b = Gtk.Button(icon_name=icon, tooltip_text=tip, valign=Gtk.Align.CENTER)
+            b.add_css_class("circular")
+            b.connect("clicked", lambda _b, f=fn: f())
+            hdr.pack_end(b)
         self.menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic")
         menu = Gio.Menu()
         menu.append("Open backup folder", "app.open-folder")
@@ -97,6 +137,12 @@ class Window(Adw.ApplicationWindow):
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(self.get_display(), css, 800)
+        # Too narrow for text and boat side by side: drop the art, never overlap.
+        self.set_size_request(360, 400)
+        bp = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720px"))
+        bp.connect("apply", lambda *_: self.hero.add_css_class("narrow"))
+        bp.connect("unapply", lambda *_: self.hero.remove_css_class("narrow"))
+        self.add_breakpoint(bp)
         self._refresh_status()
         self._pulse_id = None
         if not self.cfg.get("accepted_terms"):
@@ -119,6 +165,39 @@ class Window(Adw.ApplicationWindow):
         d.connect("response", on)
         d.present(self)
         return False
+
+    # ---------------------------------------------------------------- window
+    def place(self, tries=20):
+        """Once Hyprland has the window: show it here, as a normal-sized window."""
+        w = hypr.window()
+        if w:
+            hypr.bring_back(w)
+            hypr.hide_titlebar(w)
+            if w["fullscreen"]:  # inherited from a maximized window on this workspace
+                hypr.toggle_maximized(w)
+            # Hyprland is still settling a window this new, so set the spot once more after.
+            hypr.float_window(w)
+            GLib.timeout_add(250, lambda: (hypr.float_window(w), False)[1])
+        elif tries and hypr.active():
+            GLib.timeout_add(100, lambda: (self.place(tries - 1), False)[1])
+
+    def _minimize(self):
+        w = hypr.window()
+        if not (w and hypr.minimize(w)):
+            self.minimize()
+
+    def _toggle_size(self):
+        w = hypr.window()
+        if w and (w["fullscreen"] or w["floating"]):
+            hypr.toggle_maximized(w)
+            if w["fullscreen"]:
+                hypr.float_window(w)  # always come back to a normal size
+        elif w:
+            hypr.float_window(w)  # filling a tile: come loose at a normal size
+        elif self.is_maximized():
+            self.unmaximize()
+        else:
+            self.maximize()
 
     # ---------------------------------------------------------------- helpers
     def tile(self, kind, icon):
@@ -208,7 +287,7 @@ class Window(Adw.ApplicationWindow):
                 self.say(str(e))
             except Exception as e:
                 core.log(f"error: {e}")
-                ui(lambda: Adw.AlertDialog(heading="Something went wrong", body=str(e)).present(self))
+                ui(lambda msg=str(e): self._show_error(msg))
             finally:
                 self.busy = False
 
@@ -221,6 +300,11 @@ class Window(Adw.ApplicationWindow):
                     self._refresh_status()
                 ui(stop)
         threading.Thread(target=go, daemon=True).start()
+
+    def _show_error(self, msg):
+        d = Adw.AlertDialog(heading="Something went wrong", body=msg)
+        d.add_response("ok", "OK")
+        d.present(self)
 
     def set_progress(self, text, frac=None):
         def f():
@@ -235,20 +319,15 @@ class Window(Adw.ApplicationWindow):
     def _page_backup(self):
         hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         hero.add_css_class("hero")
-        top = Gtk.Box(spacing=14)
-        logo = Gtk.Image.new_from_file(str(DATA / "icon.png"))
-        logo.set_pixel_size(56)
-        top.append(logo)
-        tcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        # Text stays in the left column; the boat art fills the right side of the card.
         t = Gtk.Label(label="Lifeboat", xalign=0)
         t.add_css_class("hero-title")
-        s = Gtk.Label(label="Your whole Omarchy, saved. Hermes, themes,\nsettings and apps, locked with a passphrase\nonly you know.", xalign=0, wrap=True, max_width_chars=42)
+        s = Gtk.Label(label="Your whole Omarchy, saved in one file\nand locked with your passphrase.", xalign=0)
         s.add_css_class("hero-sub")
-        tcol.append(t)
-        tcol.append(s)
-        top.append(tcol)
-        hero.append(top)
-        hero.set_size_request(-1, 230)
+        hero.append(t)
+        hero.append(s)
+        hero.set_size_request(-1, 236)
+        self.hero = hero
 
         self.status_pill = Gtk.Label(halign=Gtk.Align.START, margin_top=12)
         self.status_pill.add_css_class("pill")
@@ -366,6 +445,7 @@ class Window(Adw.ApplicationWindow):
         else:
             self.say("Opening your browser to sign in…")
             def go():
+                self.set_progress("Finish signing in to Google in your browser…")
                 email = gdrive.sign_in()
                 self.say(f"Connected to {email}")
                 ui(self._fill_lists)
@@ -380,7 +460,7 @@ class Window(Adw.ApplicationWindow):
             if sched != "off":
                 txt += f"   ·   automatic {sched}"
         else:
-            txt = "!  No backup yet — make your first one now"
+            txt = "No backup yet"
         self.status_pill.set_label(txt)
         self.status_pill.remove_css_class("pill-warn")
         self.status_pill.remove_css_class("pill-ok")
@@ -641,8 +721,16 @@ class App(Adw.Application):
     def do_activate(self):
         if getattr(self, "_custom_activate", False):
             return
-        w = self.props.active_window or Window(self)
+        w = self.props.active_window
+        if w:  # opened again while running: bring it back if it was minimized
+            mine = hypr.window()
+            if mine:
+                hypr.bring_back(mine)
+            w.present()
+            return
+        w = Window(self)
         w.present()
+        w.place()
 
     def open_folder(self, *_):
         d = core.load_config()["local_dir"]
