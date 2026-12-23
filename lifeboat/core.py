@@ -7,6 +7,7 @@ computer unencrypted; the passphrase never leaves the computer at all.
 """
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -139,6 +140,12 @@ def save_state(**kw):
     STATE_FILE.write_text(json.dumps(st, indent=2))
 
 
+def new_passphrase():
+    """Easy to copy by hand (no 0/o, 1/l/i), about 79 bits of randomness."""
+    abc = "abcdefghjkmnpqrstuvwxyz23456789"
+    return "-".join("".join(secrets.choice(abc) for _ in range(4)) for _ in range(4))
+
+
 def remember_passphrase(p):
     CONF_DIR.mkdir(parents=True, exist_ok=True)
     fd = os.open(PASS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -267,8 +274,17 @@ def _check_tools():
 
 
 # ------------------------------------------------------------------ backup
-def create_backup(cfg, passphrase, out_path, progress=None):
-    """Write an encrypted archive to out_path. progress(msg) is called with text."""
+def _bytes_read(pid):
+    """How much a running process has read so far, from the kernel's own counter."""
+    try:
+        return int(Path(f"/proc/{pid}/io").read_text().split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def create_backup(cfg, passphrase, out_path, progress=None, stats=None):
+    """Write an encrypted archive to out_path. progress(msg) is called with text;
+    stats(done, total, written) twice a second: files packed, all files, size of the backup so far."""
     _check_tools()
     say = progress or (lambda m: None)
     out_path = Path(out_path)
@@ -303,7 +319,9 @@ def create_backup(cfg, passphrase, out_path, progress=None):
         if not files and not extras:
             raise RuntimeError("Nothing selected to back up")
 
-        say("Packing files…")
+        say("Measuring your files…")
+        total = max(1, sum(item_size(i) for i in chosen) + du(extras, []))
+        say("Backing up")
         tar_cmd = ["tar", "--create", "--warning=no-file-changed", "--ignore-failed-read",
                    "-C", str(tmp), MANIFEST]
         if (tmp / PKG_FILE).exists():
@@ -330,7 +348,13 @@ def create_backup(cfg, passphrase, out_path, progress=None):
                                stdin=zst.stdout, stderr=subprocess.PIPE, pass_fds=(r,))
         os.close(r)
         zst.stdout.close()
-        _, enc_err = enc.communicate()
+        while True:
+            try:
+                _, enc_err = enc.communicate(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                if stats and os.path.exists(part):
+                    stats(min(_bytes_read(zst.pid), total), total, os.path.getsize(part))
         zst.wait()
         tar_err = tar.stderr.read().decode(errors="replace")
         tar.wait()

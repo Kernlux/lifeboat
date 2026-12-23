@@ -3,6 +3,8 @@ import os
 import socket
 import tempfile
 import threading
+import time
+from datetime import datetime
 from pathlib import Path
 
 import gi
@@ -82,9 +84,15 @@ window.lifeboat headerbar button.circular { min-width: 28px; min-height: 28px; p
 .muted { opacity: .65; }
 .mono { font-family: "JetBrainsMono Nerd Font", "Adwaita Mono", monospace; }
 .section-title { font-weight: 800; font-size: 13px; letter-spacing: 1px; opacity: .55; margin-top: 6px; }
-progressbar.hero-progress trough { background: rgba(255,255,255,.18); min-height: 10px; border-radius: 999px; }
-progressbar.hero-progress progress { background: linear-gradient(90deg, #9ece6a, #2ac3de); min-height: 10px; border-radius: 999px; }
-progressbar.hero-progress text { color: #fff; font-weight: 600; }
+.work { padding: 20px 24px; border-radius: 20px; border: 1px solid rgba(255,255,255,.30);
+  background-image: linear-gradient(165deg, rgba(255,255,255,.22), rgba(255,255,255,.10));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 16px 34px rgba(0,5,20,.40); }
+.work-title { font-size: 19px; font-weight: 700; color: #fff; }
+.work-pct { font-size: 34px; font-weight: 800; color: #fff; font-feature-settings: "tnum"; }
+.work-line { font-size: 16px; font-weight: 600; color: #fff; font-feature-settings: "tnum"; }
+.work-note { font-size: 14px; color: #cfdcf5; font-feature-settings: "tnum"; }
+.work progressbar trough { background: #061029; min-height: 26px; border-radius: 13px; border: 1px solid rgba(255,255,255,.28); }
+.work progressbar progress { background: linear-gradient(90deg, #ff6a3d, #ffb347); min-height: 26px; border-radius: 13px; border: none; }
 .legal { font-size: 13px; }
 """.replace("HERO", str(DATA / "hero-boat.jpg"))
 
@@ -101,10 +109,56 @@ ICON_FOR = {"hermes": "face-smile-symbolic", "desktop": "video-display-symbolic"
 KINDS = ["off", "daily", "weekly"]
 
 
+def time_left(sec):
+    if sec < 10:
+        return "Almost done"
+    if sec < 60:
+        return f"About {int(sec / 10 + .5) * 10} seconds left" if sec < 55 else "About 1 minute left"
+    if sec < 5400:
+        m = round(sec / 60)
+        return f"About {m} minute{'s' if m != 1 else ''} left"
+    return f"About {sec / 3600:.1f} hours left"
+
+
+class WorkCard(Gtk.Box):
+    """What Lifeboat is doing right now: a thick bar, how much is done, and how long is left."""
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False)
+        self.add_css_class("work")
+
+        def label(css, **kw):
+            lb = Gtk.Label(**kw)
+            lb.add_css_class(css)
+            return lb
+        self.title = label("work-title", xalign=0, hexpand=True, wrap=True)
+        self.pct = label("work-pct", xalign=1)
+        self.done = label("work-line", xalign=0, hexpand=True)
+        self.left = label("work-line", xalign=1)
+        self.note = label("work-note", xalign=0, wrap=True)
+        self.bar = Gtk.ProgressBar()
+        for row in ((self.title, self.pct), (self.bar,), (self.done, self.left), (self.note,)):
+            box = Gtk.Box(spacing=12)
+            for w in row:
+                w.set_hexpand(w in (self.title, self.done, self.bar, self.note))
+                box.append(w)
+            self.append(box)
+
+    def update(self, title, frac, done="", left="", note=""):
+        self.title.set_text(title)
+        self.pct.set_text("" if frac is None else f"{int(frac * 100)}%")
+        self.done.set_text(done)
+        self.left.set_text(left)
+        self.note.set_text(note)
+        if frac is not None:
+            self.bar.set_fraction(min(frac, 1))
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title=core.APP_NAME, default_width=820, default_height=720)
         self.add_css_class("lifeboat")
+        self.cards, self.scrolls = [], []
+        self.connect("close-request", self._on_close)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)  # light text on dark glass
         self.cfg = core.load_config()
         self.busy = False
@@ -221,6 +275,7 @@ class Window(Adw.ApplicationWindow):
         for c in children:
             box.append(c)
         sc = Gtk.ScrolledWindow(child=Adw.Clamp(child=box, maximum_size=860), vexpand=True)
+        self.scrolls.append(sc)
         return sc
 
     def ask_passphrase(self, title, confirm, cb, remember=None, ok_label="Continue", cancel=None):
@@ -232,20 +287,21 @@ class Window(Adw.ApplicationWindow):
             cb(saved, True)
             return
         d = Adw.AlertDialog(heading=title,
-                            body=("Make up a passphrase, at least 8 characters. It locks your backup: nobody — not Google, not us — "
-                                  "can open it without it. Write it down. If you lose it, the backup can't be opened." if confirm else
+                            body=("This passphrase locks your backup. Keep it as it is or type your own. Write it down somewhere "
+                                  "safe: without it, nobody can open the backup, not even you." if confirm else
                                   "Enter the passphrase this backup was made with."))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        e1 = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Passphrase", activates_default=True)
+        if confirm:  # shown in full, so there is no need to type it twice
+            e1 = Gtk.Entry(text=core.new_passphrase(), activates_default=True, secondary_icon_name="edit-copy-symbolic",
+                           secondary_icon_tooltip_text="Copy")
+            e1.connect("icon-press", lambda en, _pos: (en.get_clipboard().set(en.get_text()), self.say("Passphrase copied")))
+        else:
+            e1 = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Passphrase", activates_default=True)
         box.append(e1)
-        e2 = None
-        if confirm:
-            e2 = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="Type it again", activates_default=True)
-            box.append(e2)
         hint = Gtk.Label(xalign=0, wrap=True)
         box.append(hint)
         chk = Gtk.CheckButton(label="Remember on this computer (needed for automatic backups)",
-                              active=remember or self.cfg.get("remember_pass", False), visible=remember is None)
+                              active=True if confirm else self.cfg.get("remember_pass", False), visible=remember is None)
         box.append(chk)
         d.set_extra_child(box)
         d.add_response("cancel", "Cancel")
@@ -255,17 +311,10 @@ class Window(Adw.ApplicationWindow):
 
         def check(*_):
             n = len(e1.get_text())
-            if n < 8:
-                msg = f"{8 - n} more character{'s' if n != 7 else ''} needed"
-            elif e2 is not None and e2.get_text() != e1.get_text():
-                msg = "Now type it again below" if not e2.get_text() else "The two don't match yet"
-            else:
-                msg = ""
-            hint.set_text(msg or "✓  Ready")
-            d.set_response_enabled("ok", not msg)
-        for en in (e1, e2):
-            if en is not None:
-                en.connect("changed", check)
+            hint.set_text(f"{8 - n} more character{'s' if n != 7 else ''} needed" if n < 8 else "")
+            hint.set_visible(n < 8)
+            d.set_response_enabled("ok", n >= 8)
+        e1.connect("changed", check)
         check()
 
         def on(_dlg, resp):
@@ -274,7 +323,6 @@ class Window(Adw.ApplicationWindow):
             elif cancel:
                 cancel()
         d.connect("response", on)
-        self._pass_fields = (e1, e2)
         d.present(self)
 
     def confirm(self, heading, body, ok_label, cb, destructive=True):
@@ -292,11 +340,18 @@ class Window(Adw.ApplicationWindow):
         self.busy = True
 
         def start():
-            self.progress.set_visible(True)
+            for c in self.cards:
+                c.update("Starting…", None)
+                c.set_visible(True)
+            for sc in self.scrolls:  # the card is at the top: make sure it's in view
+                sc.get_vadjustment().set_value(0)
             self.backup_btn.set_sensitive(False)
+            self.backup_btn.set_label("Working…")
             if self._pulse_id is None:
-                self._pulse_id = GLib.timeout_add(120, lambda: (self.progress.pulse() if self._indeterminate else None, True)[1])
+                self._pulse_id = GLib.timeout_add(
+                    120, lambda: ([c.bar.pulse() for c in self.cards] if self._indeterminate else None, True)[1])
         self._indeterminate = True
+        self._marks = []
         ui(start)
 
         def go():
@@ -314,7 +369,9 @@ class Window(Adw.ApplicationWindow):
                     if self._pulse_id:
                         GLib.source_remove(self._pulse_id)
                         self._pulse_id = None
-                    self.progress.set_visible(False)
+                    for c in self.cards:
+                        c.set_visible(False)
+                    self.backup_btn.set_label("Back up now")
                     self.backup_btn.set_sensitive(True)
                     self._refresh_status()
                 ui(stop)
@@ -325,14 +382,23 @@ class Window(Adw.ApplicationWindow):
         d.add_response("ok", "OK")
         d.present(self)
 
-    def set_progress(self, text, frac=None):
+    def set_progress(self, text, frac=None, **more):
         def f():
-            self.progress.set_text(text)
-            self.progress.set_show_text(True)
             self._indeterminate = frac is None
-            if frac is not None:
-                self.progress.set_fraction(frac)
+            for c in self.cards:
+                c.update(text, frac, **more)
         ui(f)
+
+    def _amount(self, title, done, total, note=""):
+        """Progress with amounts and time left, judged by the speed of the last 15 seconds."""
+        now = time.monotonic()
+        self._marks = [m for m in self._marks if now - m[0] < 15 and m[1] <= done] + [(now, done)]
+        t0, d0 = self._marks[0]
+        left = "Working out the time…"
+        if now - t0 >= 3 and done > d0:
+            left = time_left((total - done) * (now - t0) / (done - d0))
+        self.set_progress(title, min(done / max(total, 1), .99), done=f"{core.human(done)} of {core.human(total)} done",
+                          left=left, note=note)
 
     # ---------------------------------------------------------------- backup page
     def _page_backup(self):
@@ -357,9 +423,6 @@ class Window(Adw.ApplicationWindow):
         self.backup_btn.add_css_class("big")
         self.backup_btn.connect("clicked", lambda *_: self.do_backup())
         row.append(self.backup_btn)
-        self.progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER, visible=False)
-        self.progress.add_css_class("hero-progress")
-        row.append(self.progress)
         hero.append(row)
 
         # what's included
@@ -406,7 +469,12 @@ class Window(Adw.ApplicationWindow):
         self.local_row.add_suffix(self.local_switch)
         dest.add(self.local_row)
 
-        return self.page(hero, grp, dest, self._schedule_group())
+        return self.page(hero, self._card(), grp, dest, self._schedule_group())
+
+    def _card(self):
+        c = WorkCard()
+        self.cards.append(c)
+        return c
 
     def _schedule_group(self):
         g = Adw.PreferencesGroup(title="When it runs")
@@ -479,6 +547,10 @@ class Window(Adw.ApplicationWindow):
         self._fill_lists()
         return True
 
+    def _offer_backup(self):
+        self.confirm("Back up now?", f"Your backups will be saved in {self.cfg['local_dir']}.",
+                     "Back up now", self.do_backup, destructive=False)
+
     def _pick_local_dir(self, *_):
         """Pick a drive from a list; Lifeboat makes the folder on it."""
         d = Adw.Dialog(title="Where should backups go?", content_width=560)
@@ -495,6 +567,7 @@ class Window(Adw.ApplicationWindow):
                 return
             if self._use_local_dir(Path(drive["path"]) / n):
                 d.close()
+                self._offer_backup()
 
         self.drive_rows = []
         for dr in core.drives():
@@ -519,6 +592,7 @@ class Window(Adw.ApplicationWindow):
                     return
                 if f.get_path() and self._use_local_dir(f.get_path()):
                     d.close()
+                    self._offer_backup()
             fd.select_folder(self, None, done)
 
         other = Adw.PreferencesGroup()
@@ -578,7 +652,11 @@ class Window(Adw.ApplicationWindow):
         last = st.get("last_backup")
         sched = self.cfg.get("schedule", "off")
         if last:
-            txt = f"✓  Last backup {last.replace(core.SUFFIX, '').split('-', 1)[1][:16].replace('-', ' ', 2)}"
+            try:
+                when = datetime.strptime(last.removesuffix(core.SUFFIX)[-17:], "%Y-%m-%d-%H%M%S").strftime("%-d %b, %H:%M")
+            except ValueError:
+                when = ""
+            txt = f"✓  Last backup {when}"
             if sched != "off":
                 txt += f"   ·   automatic {sched}"
         else:
@@ -623,26 +701,43 @@ class Window(Adw.ApplicationWindow):
             else:
                 core.forget_passphrase()
             self.run_bg(lambda: self._backup(pw))
-        self.ask_passphrase("Lock your backup", confirm=not core.saved_passphrase(), cb=with_pass)
+        self.ask_passphrase("Lock your backup", confirm=not core.saved_passphrase(), cb=with_pass, ok_label="Start backup")
 
     def _backup(self, pw):
         name = core.backup_name()
         local_dir = Path(self.cfg["local_dir"])
         work = local_dir / name if self.cfg["local"] else Path(tempfile.gettempdir()) / name
-        self.set_progress("Packing & encrypting…")
-        path, size, _ = core.create_backup(self.cfg, pw, work, progress=lambda m: self.set_progress(m))
+        where = self._local_text().split("  ·  ")[0] if self.cfg["local"] else "this computer"
+        path, size, _ = core.create_backup(
+            self.cfg, pw, work, progress=lambda m: self.set_progress(m),
+            stats=lambda done, total, size: self._amount(
+                "Backing up", done, total, f"Backup file on {where} so far: {core.human(size)} (compressed, so smaller than your files)"))
+        self._marks = []
         if self.cfg["local"]:
             core.prune_local(local_dir, self.cfg["keep"])
         if self.cfg["drive"]:
             self.set_progress(f"Uploading {core.human(size)} to Google Drive…", 0)
-            gdrive.upload(path, name, progress=lambda d, t: self.set_progress(
-                f"Uploading {core.human(d)} of {core.human(t)}", d / max(t, 1)))
+            gdrive.upload(path, name, progress=lambda d, t: self._amount("Uploading to Google Drive", d, t))
             gdrive.prune(self.cfg["keep"])
             if not self.cfg["local"]:
                 path.unlink()
         core.save_state(last_backup=name, last_size=size)
-        self.say(f"Backed up {core.human(size)} ✓")
+        ui(lambda: self._backup_done(path if self.cfg["local"] else None, size))
         ui(self._fill_lists)
+
+    def _backup_done(self, path, size):
+        d = Adw.AlertDialog(heading="Backup finished ✓",
+                            body=f"{core.human(size)} saved in {path.parent}" if path else f"{core.human(size)} saved on Google Drive")
+        d.add_response("ok", "OK")
+        if path:
+            d.add_response("open", "Show me the file")
+            d.connect("response", lambda _d, r: Gio.AppInfo.launch_default_for_uri(path.parent.as_uri(), None) if r == "open" else None)
+        d.present(self)
+
+    def _on_close(self, *_):
+        if self.busy:  # closing now would cut the backup short
+            self.say("Still working. You can minimize Lifeboat, but don't close it yet")
+        return self.busy
 
     # ---------------------------------------------------------------- restore page
     def _page_restore(self):
@@ -667,7 +762,7 @@ class Window(Adw.ApplicationWindow):
         fr.add_suffix(fb)
         other.add(fr)
         self._fill_lists()
-        return self.page(intro, self.list_group, other)
+        return self.page(self._card(), intro, self.list_group, other)
 
     def _fill_lists(self):
         while (c := self.list_box.get_first_child()):
@@ -740,8 +835,7 @@ class Window(Adw.ApplicationWindow):
                 if b["where"] == "drive":
                     src = str(Path(tempfile.gettempdir()) / b["name"])
                     self.set_progress("Downloading from Google Drive…", 0)
-                    gdrive.download(b["id"], src, progress=lambda d, t: self.set_progress(
-                        f"Downloading {core.human(d)} of {core.human(t)}", d / max(t, 1)))
+                    gdrive.download(b["id"], src, progress=lambda d, t: self._amount("Downloading from Google Drive", d, t))
                 self.set_progress("Checking passphrase…")
                 man, _pk = core.read_manifest(src, pw)
                 clone = man.get("host") != socket.gethostname()
@@ -803,6 +897,9 @@ class Window(Adw.ApplicationWindow):
         self.pass_row.add_prefix(self.tile("ssh", "dialog-password-symbolic"))
         fb = Gtk.Button(label="Forget", valign=Gtk.Align.CENTER)
         fb.connect("clicked", lambda *_: self._forget_pass())
+        sb = Gtk.Button(label="Show", valign=Gtk.Align.CENTER)
+        sb.connect("clicked", self._show_pass)
+        self.pass_row.add_suffix(sb)
         self.pass_row.add_suffix(fb)
         sec.add(self.pass_row)
         r1 = Adw.ActionRow(title="How it's protected", subtitle=("Files are packed, compressed and encrypted on this computer with AES-256 "
@@ -822,6 +919,16 @@ class Window(Adw.ApplicationWindow):
         lr.connect("activated", lambda *_: self._show_terms())
         lg.add(lr)
         return self.page(acc, sec, lg)
+
+    def _show_pass(self, *_):
+        pw = core.saved_passphrase()
+        if not pw:
+            self.say("No passphrase is remembered on this computer")
+            return
+        d = Adw.AlertDialog(heading="Your passphrase", body="Write it down and keep it somewhere other than this computer.")
+        d.set_extra_child(Gtk.Label(label=pw, selectable=True, wrap=True, css_classes=["title-3"]))
+        d.add_response("ok", "Done")
+        d.present(self)
 
     def _forget_pass(self):
         core.forget_passphrase()
