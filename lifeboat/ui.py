@@ -46,6 +46,8 @@ window.lifeboat viewswitcherbar > actionbar > revealer > box { margin: 0 14px 12
   border: 1px solid rgba(255,255,255,.17); box-shadow: inset 0 1px 0 rgba(255,255,255,.28); }
 window.lifeboat viewswitcher button { color: #eef4ff; }
 window.lifeboat viewswitcher button:checked { background-color: rgba(120,170,255,.30); color: #fff; }
+window.lifeboat dialog sheet { background-color: #10254f;
+  background-image: linear-gradient(160deg, #1a3568, #0c1b3c); border: 1px solid rgba(255,255,255,.17); }
 window.lifeboat headerbar button.circular { min-width: 28px; min-height: 28px; padding: 0; -gtk-icon-size: 14px; }
 .hero { padding: 28px 30px; border-radius: 22px; color: #fff; background-color: #0b1730;
   background-image: url("file://HERO"); background-size: auto 100%; background-position: right center; background-repeat: no-repeat;
@@ -376,11 +378,12 @@ class Window(Adw.ApplicationWindow):
         self.drive_row.add_suffix(self.drive_btn)
         self.drive_row.add_suffix(self.drive_switch)
         dest.add(self.drive_row)
-        self.local_row = Adw.ActionRow(title="This computer / external drive", subtitle=self.cfg["local_dir"])
+        self.local_row = Adw.ActionRow(title="This computer / external drive", subtitle=self._local_text())
         self.local_row.add_prefix(self.tile("local", "drive-harddisk-usb-symbolic"))
         self.local_switch = Gtk.Switch(valign=Gtk.Align.CENTER, active=self.cfg["local"])
         self.local_switch.connect("notify::active", lambda w, _: self._set("local", w.get_active()))
-        lb = Gtk.Button(icon_name="folder-open-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Choose folder")
+        lb = Gtk.Button(label="Choose drive", valign=Gtk.Align.CENTER)
+        self.local_btn = lb
         lb.connect("clicked", self._pick_local_dir)
         self.local_row.add_suffix(lb)
         self.local_row.add_suffix(self.local_switch)
@@ -421,18 +424,85 @@ class Window(Adw.ApplicationWindow):
         core.save_config(self.cfg)
         self.extra_row.set_subtitle(self._extra_text())
 
+    def _local_text(self):
+        """Drive name and folder, e.g. "SSD_DATA  ·  /mnt/ssd/Lifeboat"."""
+        path = self.cfg["local_dir"]
+        on = [d for d in core.drives() if Path(path).is_relative_to(d["path"])]
+        return f"{max(on, key=lambda d: len(d['path']))['name']}  ·  {path}" if on else path
+
+    def _use_local_dir(self, path):
+        try:
+            Path(path).mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._show_error(f"Could not create {path}: {e.strerror}")
+            return False
+        self._set("local_dir", str(path))
+        self.local_row.set_subtitle(self._local_text())
+        self.local_switch.set_active(True)
+        self._fill_lists()
+        return True
+
     def _pick_local_dir(self, *_):
-        d = Gtk.FileDialog(title="Backup folder")
-        def done(dlg, res):
-            try:
-                f = dlg.select_folder_finish(res)
-            except GLib.Error:
+        """Pick a drive from a list; Lifeboat makes the folder on it."""
+        d = Adw.Dialog(title="Where should backups go?", content_width=560)
+        name = Adw.EntryRow(title="New folder name", text="Lifeboat")
+        fg = Adw.PreferencesGroup(description="Lifeboat creates this folder on the drive you pick.")
+        fg.add(name)
+        g = Adw.PreferencesGroup(title="Pick a drive")
+
+        def use(drive):
+            n = name.get_text().strip()
+            if not n or "/" in n or n in (".", ".."):
+                name.add_css_class("error")
+                name.grab_focus()
                 return
-            self.cfg["local_dir"] = f.get_path()
-            core.save_config(self.cfg)
-            self.local_row.set_subtitle(self.cfg["local_dir"])
-            self._fill_lists()
-        d.select_folder(self, None, done)
+            if self._use_local_dir(Path(drive["path"]) / n):
+                d.close()
+
+        self.drive_rows = []
+        for dr in core.drives():
+            sub = f"{core.human(dr['free'])} free of {core.human(dr['size'])}  ·  {dr['kind']}"
+            if dr["fs"] == "vfat":
+                sub += "  ·  can't hold files over 4 GB"
+            row = Adw.ActionRow(title=dr["name"], subtitle=sub, activatable=True, use_markup=False)
+            row.add_prefix(self.tile("local", "computer-symbolic" if dr["kind"] == "Main drive" else
+                                     "drive-removable-media-symbolic" if dr["kind"] == "USB drive" else
+                                     "drive-harddisk-symbolic"))
+            row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            row.connect("activated", lambda _r, x=dr: use(x))
+            g.add(row)
+            self.drive_rows.append(row)
+
+        def browse(*_):
+            fd = Gtk.FileDialog(title="Backup folder")
+            def done(dlg, res):
+                try:
+                    f = dlg.select_folder_finish(res)
+                except GLib.Error:
+                    return
+                if f.get_path() and self._use_local_dir(f.get_path()):
+                    d.close()
+            fd.select_folder(self, None, done)
+
+        other = Adw.PreferencesGroup()
+        o = Adw.ActionRow(title="Use a folder that already exists", activatable=True)
+        o.add_suffix(Gtk.Image.new_from_icon_name("folder-open-symbolic"))
+        o.connect("activated", browse)
+        other.add(o)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20, margin_top=6, margin_bottom=24,
+                      margin_start=22, margin_end=22)
+        for w in (g, fg, other):
+            box.append(w)
+        view = Adw.ToolbarView()
+        bar = Adw.HeaderBar(show_start_title_buttons=False, show_end_title_buttons=False)
+        close = Gtk.Button(icon_name="window-close-symbolic", tooltip_text="Close", valign=Gtk.Align.CENTER)
+        close.add_css_class("circular")
+        close.connect("clicked", lambda *_: d.close())
+        bar.pack_end(close)
+        view.add_top_bar(bar)
+        view.set_content(Gtk.ScrolledWindow(child=box, propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        d.set_child(view)
+        d.present(self)
 
     def _set(self, key, val):
         self.cfg[key] = val

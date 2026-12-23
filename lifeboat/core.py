@@ -167,6 +167,42 @@ def log(msg):
 
 
 # ------------------------------------------------------------------ helpers
+def drives():
+    """Mounted drives a backup can be saved on: [{name, kind, path, free, size, fs}], this computer first."""
+    try:
+        out = subprocess.run(["lsblk", "-J", "-b", "-o", "LABEL,MODEL,FSTYPE,SIZE,MOUNTPOINTS,TRAN,HOTPLUG"],
+                             capture_output=True, text=True, timeout=10).stdout
+        tree = json.loads(out)["blockdevices"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        tree = []
+    home = Path.home()
+    found = [{"name": "This computer", "kind": "Main drive", "path": str(home), "fs": ""}]
+
+    def walk(dev, model, usb):
+        model = (dev.get("model") or model or "").strip()
+        usb = usb or dev.get("tran") == "usb" or bool(dev.get("hotplug"))
+        mounts = [m for m in dev.get("mountpoints") or [] if m and m.startswith("/")]
+        system = any(m == "/" or m == "/home" or m.startswith(("/boot", "/efi")) for m in mounts)
+        if mounts and not system:
+            path = min(mounts, key=len)
+            found.append({"name": dev.get("label") or model or Path(path).name,
+                          "kind": "USB drive" if usb else "Internal drive", "path": path, "fs": dev.get("fstype") or ""})
+        for child in dev.get("children") or []:
+            walk(child, model, usb)
+
+    for dev in tree:
+        walk(dev, "", False)
+    usable = []
+    for d in found:
+        try:
+            u = shutil.disk_usage(d["path"])
+        except OSError:
+            continue
+        if os.access(d["path"], os.W_OK):
+            usable.append({**d, "free": u.free, "size": u.total})
+    return usable
+
+
 def human(n):
     n = float(n or 0)
     for u in ("B", "KB", "MB", "GB", "TB"):
