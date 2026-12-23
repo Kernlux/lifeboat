@@ -64,18 +64,12 @@ def signed_in():
 
 
 def sign_out():
-    t = _load_token()
-    if t and t.get("refresh_token"):
-        try:
-            urllib.request.urlopen(urllib.request.Request(
-                "https://oauth2.googleapis.com/revoke",
-                data=urllib.parse.urlencode({"token": t["refresh_token"]}).encode()), timeout=10)
-        except Exception:
-            pass
-    try:
-        TOKEN_FILE.unlink()
-    except FileNotFoundError:
-        pass
+    """Forget the account on this computer only.
+
+    Deliberately no call to Google's revoke endpoint: that withdraws the whole
+    grant, which would also stop backups on the user's other computers.
+    """
+    TOKEN_FILE.unlink(missing_ok=True)
 
 
 def _post_form(url, data):
@@ -124,7 +118,7 @@ def sign_in(open_browser=webbrowser.open, timeout=300):
     redirect = f"http://127.0.0.1:{port}/"
     url = AUTH_URL + "?" + urllib.parse.urlencode({
         "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
-        "scope": SCOPE, "access_type": "offline", "prompt": "consent",
+        "scope": SCOPE, "access_type": "offline", "prompt": "select_account consent",
         "code_challenge": challenge, "code_challenge_method": "S256", "state": state,
     })
     t = threading.Thread(target=srv.serve_forever, daemon=True)

@@ -440,16 +440,31 @@ class Window(Adw.ApplicationWindow):
 
     def _drive_btn(self, *_):
         if gdrive.signed_in():
-            self.confirm("Sign out of Google?", "Backups already on your Drive stay there. You can sign in again any time.",
-                         "Sign out", lambda: (gdrive.sign_out(), self._refresh_status(), self._fill_lists()))
+            self.confirm("Sign out of Google?",
+                         f"{gdrive.account_email() or 'This account'} is removed from Lifeboat on this computer. "
+                         "Backups already on that Drive stay there, and your other computers stay signed in.",
+                         "Sign out", self._sign_out)
         else:
-            self.say("Opening your browser to sign in…")
-            def go():
-                self.set_progress("Finish signing in to Google in your browser…")
-                email = gdrive.sign_in()
-                self.say(f"Connected to {email}")
-                ui(self._fill_lists)
-            self.run_bg(go)
+            self._sign_in()
+
+    def _sign_out(self):
+        gdrive.sign_out()
+        self.drive_switch.set_active(False)
+        self._refresh_status()
+        self._fill_lists()
+        self.say("Signed out of Google")
+
+    def _sign_in(self, *_):
+        """Also used to switch: the old account stays until the new one is connected."""
+        self.say("Opening your browser to sign in…")
+        def go():
+            self.set_progress("Finish signing in to Google in your browser…")
+            email = gdrive.sign_in()
+            self.say(f"Connected to {email}")
+            ui(lambda: self.drive_switch.set_active(True))
+            ui(self._refresh_status)
+            ui(self._fill_lists)
+        self.run_bg(go)
 
     def _refresh_status(self):
         st = core.load_state()
@@ -465,7 +480,13 @@ class Window(Adw.ApplicationWindow):
         self.status_pill.remove_css_class("pill-warn")
         self.status_pill.remove_css_class("pill-ok")
         self.status_pill.add_css_class("pill-ok" if last else "pill-warn")
-        if gdrive.signed_in():
+        on = gdrive.signed_in()
+        self.acc_switch.set_visible(on)
+        self.acc_btn.set_label("Sign out" if on else "Sign in")
+        self.acc_row.set_title((gdrive.account_email() or "Signed in") if on else "Not signed in")
+        self.acc_row.set_subtitle("Google Drive backups from this computer go here" if on
+                                  else "Only needed for backups to Google Drive")
+        if on:
             self.drive_btn.set_label("Sign out")
             self.drive_row.set_subtitle(gdrive.account_email() or "Signed in")
             def q():
@@ -671,6 +692,17 @@ class Window(Adw.ApplicationWindow):
         keep.connect("notify::value", lambda w, _: self._set("keep", int(w.get_value())))
         g.add(keep)
 
+        acc = Adw.PreferencesGroup(title="Google account")
+        self.acc_row = Adw.ActionRow(title="Not signed in")
+        self.acc_row.add_prefix(self.tile("drive", "avatar-default-symbolic"))
+        self.acc_switch = Gtk.Button(label="Switch account", valign=Gtk.Align.CENTER)
+        self.acc_switch.connect("clicked", self._sign_in)
+        self.acc_btn = Gtk.Button(label="Sign in", valign=Gtk.Align.CENTER)
+        self.acc_btn.connect("clicked", self._drive_btn)
+        self.acc_row.add_suffix(self.acc_switch)
+        self.acc_row.add_suffix(self.acc_btn)
+        acc.add(self.acc_row)
+
         sec = Adw.PreferencesGroup(title="Security")
         self.pass_row = Adw.ActionRow(title="Passphrase", subtitle=self._pass_text())
         self.pass_row.add_prefix(self.tile("ssh", "dialog-password-symbolic"))
@@ -694,7 +726,7 @@ class Window(Adw.ApplicationWindow):
         lr.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
         lr.connect("activated", lambda *_: self._show_terms())
         lg.add(lr)
-        return self.page(g, sec, lg)
+        return self.page(acc, g, sec, lg)
 
     def _pass_text(self):
         return "Remembered on this computer (automatic backups can run)" if core.saved_passphrase() else "Asked every time"
